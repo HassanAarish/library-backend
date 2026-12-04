@@ -94,6 +94,10 @@ The API is **stateless** and issues a 30-day access-token JWT. There is a
 ```
 POST /auth/register      { name, email, password, authType: "email" }
    → creates an unverified User + a Preferences doc
+   → an email with a pending (unverified) sign-up is refused like any other;
+     its owner recovers it with "Forgot password" (resetting verifies it and
+     wipes earlier codes and 2FA) or Google/Facebook, and the cron removes
+     unverified sign-ups after a day
    → generates a 6-digit OTP (5-min expiry) and EMAILS it
    → the whole request rolls back if the email fails to send
 
@@ -127,12 +131,16 @@ POST /auth/social   { provider: "google" | "facebook", token, name?, link? }
 `utils/socialVerify.js` verifies the token **server-side** — Google via
 JWT signature against the providers' public keys, Facebook via the Graph API
 (`debug_token` confirms the token was minted for *this* app). It returns a
-normalized identity, then `Auth.Service.socialLogin`:
+normalized identity (a provider whose settings aren't set answers 503: without
+`GOOGLE_CLIENT_ID`, Google's library would skip the audience check), then `Auth.Service.socialLogin`:
 
 1. **Finds the user by provider id** (`googleId` / `facebookId`) → log in.
 2. **Else, if a same-email account exists** → an **ask-to-link handshake**:
    returns `{ linkRequired, email }`; the client confirms and re-sends with
    `link: true` to attach the provider (gated on `emailVerified`).
+   If that account was **never verified**, there's no prompt: the provider has
+   just proved the email, so it takes the account over, and the earlier
+   password, codes and 2FA are wiped.
 3. **Else, creates a new verified user** + Preferences, uploading the provider
    avatar to Cloudinary so it never expires.
 
@@ -530,7 +538,8 @@ Readers see their suggestions at `GET /category/mine`.
   for a durable copy.
 - **Profile management** — update profile/preferences, change password, manage
   the profile picture.
-- **Cron** — cleans up unverified users older than 10 minutes (and their
+- **Cron** — cleans up unverified users older than 10 minutes whose code has
+  run out, and every unverified user after 24 hours (and their
   orphaned Preferences), logging each deletion to `config/logs/deleted-users.log`.
 - **Domain models** — `User`, `Book`, `Category`, `Rental`, `Payment`,
   `PackagePlan`, `UserPackage`, `BookRequest`, `Review`, `Notification`, `Preferences`,

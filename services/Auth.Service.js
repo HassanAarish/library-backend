@@ -10,6 +10,7 @@ import { getEnv } from "../config/dotenv.js";
 import { audit } from "../utils/audit.js";
 import { afterCommit } from "../utils/requestContext.js";
 import { disconnectStaleSessions } from "../realtime/socket.js";
+import { forgetAllDevices } from "./Push.Service.js";
 import { cancelDeletionOnSignIn } from "./AccountDeletion.Service.js";
 import helper from "../utils/helper.js";
 
@@ -82,6 +83,16 @@ export const register = async (body, session = null) => {
     // 1. Check if user exists (Pass the session!)
     const userExist = await User.findOne({ email: lowerEmail }).session(session);
 
+    // A pending (unverified) sign-up is refused too: replacing it would let a
+    // later registrant plant their password for the inbox owner to verify. Its
+    // owner recovers it with "Forgot password" (resetPassword verifies it) or
+    // Google/Facebook (socialLogin claims it); the cron drops it after a day.
+    if (userExist && !userExist.isVerified) {
+      throw new ErrorResponse(
+        "This email is waiting to be verified. If it's yours, use “Forgot password” to set your password and sign in.",
+        401,
+      );
+    }
     if (userExist) {
       throw new ErrorResponse("User with the same email already exists", 401);
     }
@@ -318,10 +329,25 @@ export const resetPassword = async (body, session = null) => {
 
   user.resetPassword = undefined;
 
+  // The reset link proved the inbox, and the password is now the inbox owner's
+  // own, so a pending sign-up becomes theirs: verified, with any codes or 2FA
+  // left by whoever registered the address first wiped.
+  const claiming = !user.isVerified;
+  if (claiming) {
+    user.set({ isVerified: true, otp: undefined, twoFactor: { enabled: false } });
+  }
+
   await user.save({ session });
 
-  audit("auth.password.reset", { actor: user._id, actorEmail: user.email });
+  audit("auth.password.reset", {
+    actor: user._id,
+    actorEmail: user.email,
+    ...(claiming && { metadata: { verifiedPendingSignUp: true } }),
+  });
 
+  // Every phone is signed out now; stop pushing to them. After commit, so a
+  // phone registering at the same moment can't make the reset fail.
+  afterCommit(() => forgetAllDevices(user._id));
   afterCommit(() => disconnectStaleSessions(user._id, user.passwordChangedAt));
   return true;
 };
@@ -345,7 +371,13 @@ export const socialLogin = async (body, session = null) => {
   try {
     identity = await verifySocialToken(provider, token);
   } catch (err) {
-    auditLoginFailure("invalid_provider_token", { method: provider });
+    // 503: the provider isn't set up here, a configuration problem, not a bad token.
+    auditLoginFailure(
+      err?.statusCode === 503 ? "provider_not_configured" : "invalid_provider_token",
+      {
+        method: provider,
+      },
+    );
     throw err;
   }
   const { providerId, email, emailVerified, name: providerName, picture } = identity;
@@ -387,16 +419,32 @@ export const socialLogin = async (body, session = null) => {
       );
     }
 
-    // Require explicit consent before attaching the provider to the account.
-    if (!link) {
+    // An unverified sign-up was never proved to belong to this inbox's owner;
+    // the provider just proved it does. Hand the account to them and wipe
+    // whatever the earlier registrant set (password, codes, 2FA), so nobody
+    // can plant a password and wait for the real owner to verify it.
+    const claiming = !byEmail.isVerified;
+
+    // Require explicit consent before attaching the provider to a real account.
+    if (!link && !claiming) {
       return { linkRequired: true, email };
     }
 
     byEmail[idField] = providerId;
-    if (!byEmail.isVerified) byEmail.isVerified = true;
+    if (claiming) {
+      byEmail.set({
+        isVerified: true,
+        authType: provider,
+        password: undefined,
+        otp: undefined,
+        resetPassword: undefined,
+        twoFactor: { enabled: false },
+        name: name || providerName || byEmail.name,
+      });
+    }
     await byEmail.save({ session });
 
-    audit("auth.social.linked", {
+    audit(claiming ? "auth.social.claimed_unverified" : "auth.social.linked", {
       actor: byEmail._id,
       actorEmail: byEmail.email,
       metadata: { provider },

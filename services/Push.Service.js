@@ -104,6 +104,13 @@ export const registerDevice = async (userId, { token, platform }) => {
   if (stale.length) await PushDevice.deleteMany({ _id: { $in: stale.map((d) => d._id) } });
 };
 
+/**
+ * Stop pushing to every phone of this user. For a password change or reset:
+ * it signs every phone out, and a signed-out phone can't remove itself (the
+ * server refuses its token by then).
+ */
+export const forgetAllDevices = (userId) => PushDevice.deleteMany({ user: userId });
+
 /** Stop pushing to this phone for this user (sign-out). */
 export const unregisterDevice = async (userId, token) => {
   await PushDevice.deleteOne({ user: userId, token });

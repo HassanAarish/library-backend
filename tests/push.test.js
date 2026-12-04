@@ -241,3 +241,59 @@ describe("push wording", () => {
     expect(pushContent({ type: "book_request.created", title: "x", message: "y" })).toBeNull();
   });
 });
+
+// A password change or reset signs every phone out (passwordChangedAt), and a
+// signed-out phone can't remove itself: its token is refused by then.
+describe("phones stop getting pushes when the password changes", () => {
+  const register = (user, s) =>
+    t.api("POST", "/notification/devices", {
+      token: user.token,
+      body: { token: tok(s), platform: "android" },
+    });
+  const has = async (user) => (await devices()).some((d) => String(d.user) === String(user.id));
+  // The removal runs once the change is saved, just after the response.
+  const gone = (user) => waitFor(async () => !(await has(user)));
+
+  test("after a password change (only this reader's phones)", async () => {
+    const u = await t.mkUser("PwChange", { password: "old-pass-12" });
+    const bystander = await t.mkUser("PwBystander");
+    await register(u, "pwchange");
+    await register(bystander, "pwbystander");
+    expect(await has(u)).toBe(true);
+
+    const r = await t.api("PATCH", "/user/password-update", {
+      token: u.token,
+      body: { currentPassword: "old-pass-12", newPassword: "new-pass-34" },
+    });
+    expect(r.status).toBe(200);
+    expect(await gone(u)).toBe(true);
+    expect(await has(bystander)).toBe(true);
+  });
+
+  test("a wrong current password leaves the phones alone", async () => {
+    const u = await t.mkUser("PwWrong", { password: "old-pass-12" });
+    await register(u, "pwwrong");
+
+    const r = await t.api("PATCH", "/user/password-update", {
+      token: u.token,
+      body: { currentPassword: "not-it-123", newPassword: "new-pass-34" },
+    });
+    expect(r.status).toBe(400);
+    await sleep(200);
+    expect(await has(u)).toBe(true);
+  });
+
+  test("after a password reset", async () => {
+    const u = await t.mkUser("PwReset", {
+      password: "old-pass-12",
+      resetPassword: { token: "reset-tok", expiry: new Date(Date.now() + 600_000) },
+    });
+    await register(u, "pwreset");
+
+    const r = await t.api("POST", "/auth/reset-password", {
+      body: { token: "reset-tok", password: "new-pass-34" },
+    });
+    expect(r.status).toBe(200);
+    expect(await gone(u)).toBe(true);
+  });
+});

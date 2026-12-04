@@ -7,6 +7,20 @@ All notable changes to the LibraryHub API. The format follows
 ## [Unreleased]
 
 ### Fixed
+- Someone could register a reader's email with their own password, keep that
+  unverified sign-up alive by re-sending codes, and take the account once the
+  real owner linked Google or Facebook to it. Now Google/Facebook sign-in takes
+  an unverified account over and wipes its password, codes and 2FA; a password
+  reset on an unverified account verifies it (the link proved the inbox) and
+  wipes earlier codes and 2FA; and unverified accounts are removed after 24
+  hours whatever codes are re-sent.
+- Google or Facebook sign-in without its settings is now refused (503). Before,
+  Google without `GOOGLE_CLIENT_ID` skipped the audience check and would accept
+  a token minted for any app.
+- A password change or reset now stops push notifications to the account's
+  phones. It signs them all out, and a signed-out phone can't remove itself.
+  The phones are removed once the change is saved, so a phone registering at
+  that moment can't make the change fail.
 - On Render every request looked like it came from Render's own internal address
   (10.x), so per-IP rate limits, the reader's network check and the activity logs
   couldn't tell readers apart. Requests arrive reader → Cloudflare → Render →

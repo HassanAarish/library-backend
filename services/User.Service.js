@@ -5,6 +5,7 @@ import helper from "../utils/helper.js";
 import { audit } from "../utils/audit.js";
 import { afterCommit } from "../utils/requestContext.js";
 import { disconnectStaleSessions } from "../realtime/socket.js";
+import { forgetAllDevices } from "./Push.Service.js";
 import { getOwnedAsset, removeFiles } from "./Common.Service.js";
 
 // Preference fields a user may edit themselves. Anything else in `prefData`
@@ -104,7 +105,11 @@ export const updatePassword = async (userId, body, session = null) => {
 
   audit("user.password.change");
 
-  // Live connections opened with the old password's tokens are closed too.
+  // Once the change is saved: every phone is signed out, so stop pushing to
+  // them, and close live connections opened with the old password's tokens.
+  // After commit, so a phone registering at the same moment can't make the
+  // change fail (write conflict) or slip in before it.
+  afterCommit(() => forgetAllDevices(user._id));
   afterCommit(() => disconnectStaleSessions(user._id, user.passwordChangedAt));
 
   return true;

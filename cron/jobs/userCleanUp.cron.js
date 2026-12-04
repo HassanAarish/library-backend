@@ -18,14 +18,24 @@ export const cleanupUnverifiedUsers = async () => {
     console.log("🚀 ~ Running cleanup task...");
     const now = new Date();
     const tenMinutesAgo = new Date(now.getTime() - 10 * 60 * 1000);
+    const dayAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
     // Older than 10 minutes AND no code still valid — a user who just asked
-    // for a new OTP keeps their account until that code expires.
+    // for a new OTP keeps their account until that code expires. After a day
+    // it goes regardless, so re-sending codes can't hold an address forever.
     const filter = {
       isVerified: false,
       deletedAt: { $exists: false }, // anonymised accounts keep their records
-      createdAt: { $lt: tenMinutesAgo },
-      $or: [{ "otp.expiry": { $lt: now } }, { "otp.expiry": { $exists: false } }],
+      $or: [
+        {
+          createdAt: { $lt: tenMinutesAgo },
+          $or: [{ "otp.expiry": { $lt: now } }, { "otp.expiry": { $exists: false } }],
+        },
+        // Even mid-"Forgot password": anyone can request a reset link, so it
+        // can't be what keeps an address held. Once removed, the address is
+        // free and its owner can sign up.
+        { createdAt: { $lt: dayAgo } },
+      ],
     };
 
     // 1. Fetch the users first — deleteMany only returns a count, so we read

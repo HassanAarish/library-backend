@@ -84,10 +84,22 @@ const VERIFIERS = {
   facebook: verifyFacebookToken,
 };
 
+// A provider whose settings are missing is switched off (config/env.js warns at
+// start-up). Refuse before verifying: Google's library skips the audience
+// check when no client id is given, and would accept a token for any app.
+const isSet = (v) => typeof v === "string" && v.trim() !== ""; // as config/env.js
+const CONFIGURED = {
+  google: isSet(GOOGLE_CLIENT_ID),
+  facebook: isSet(FACEBOOK_APP_ID) && isSet(FACEBOOK_APP_SECRET),
+};
+
 export const verifySocialToken = async (provider, token) => {
   const verify = VERIFIERS[provider];
   if (!verify) {
     throw new ErrorResponse("Unsupported social provider", 400);
+  }
+  if (!CONFIGURED[provider]) {
+    throw new ErrorResponse("This sign-in method isn't available right now.", 503);
   }
   return verify(token);
 };
